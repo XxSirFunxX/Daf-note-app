@@ -17,7 +17,10 @@ data class ScoreSymbol(
     val customData: String? = null,
     val colorHex: String = "#1E1C1A",
     val imagePath: String? = null,
-    val durationValue: String? = null
+    val durationValue: String? = null,
+    val rhythmStaff: Int? = null,
+    val rhythmMeasure: Int? = null,
+    val rhythmGroup: String? = null
 ) {
     /**
      * Approximate bounding box half-width and half-height for hit-testing and selection box.

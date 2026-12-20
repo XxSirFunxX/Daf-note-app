@@ -6,6 +6,8 @@ import com.example.model.PaperSize
 import com.example.model.ScorePage
 import com.example.model.ScoreProject
 import com.example.model.ScoreSymbol
+import com.example.model.StaffMeter
+import com.example.model.withRhythmPositions
 import com.example.model.SymbolCategory
 import com.example.model.SymbolType
 import org.json.JSONObject
@@ -97,6 +99,11 @@ object ScoreImporter {
                 val pageObj = pagesArray.getJSONObject(i)
                 val paperSizeName = pageObj.optString("paperSize", "A4")
                 val paperSize = try { PaperSize.valueOf(paperSizeName) } catch (e: Exception) { PaperSize.A4 }
+                val staffCount = pageObj.optInt("stavesCount", 5).coerceIn(1, 16)
+                val rawMeters = pageObj.optJSONArray("staffMeters")
+                val meters = if (rawMeters == null) emptyList() else List(staffCount) { index ->
+                    StaffMeter.parse(rawMeters.optString(index))?.toString()
+                }
 
                 val symbolsArray = pageObj.optJSONArray("symbols")
                 val symbolList = mutableListOf<ScoreSymbol>()
@@ -149,7 +156,11 @@ object ScoreImporter {
                                 customData = symObj.optString("customData").ifEmpty { null },
                                 colorHex = symObj.optString("colorHex", "#1E1C1A"),
                                 imagePath = finalImagePath,
-                                durationValue = symObj.optString("durationValue").ifEmpty { null }
+                                durationValue = symObj.optString("durationValue").ifEmpty { null },
+                                rhythmStaff = symObj.optInt("rhythmStaff", -1)
+                                    .takeIf { meters.getOrNull(it) != null },
+                                rhythmMeasure = symObj.optInt("rhythmMeasure", -1).takeIf { it >= 0 },
+                                rhythmGroup = symObj.optString("rhythmGroup").ifBlank { null }
                             )
                         )
                     }
@@ -163,15 +174,16 @@ object ScoreImporter {
                         subtitle = pageObj.optString("subtitle", ""),
                         lessonNumber = pageObj.optString("lessonNumber", "۱"),
                         paperSize = paperSize,
-                        stavesCount = pageObj.optInt("stavesCount", 5).coerceIn(1, 16),
+                        stavesCount = staffCount,
                         lineSpacing = pageObj.optDouble("lineSpacing", 16.0).toFloat(),
                         line4SpacingRatio = pageObj.optDouble("line4SpacingRatio", 1.0).toFloat(),
                         marginTop = pageObj.optDouble("marginTop", 110.0).toFloat(),
                         marginBottom = pageObj.optDouble("marginBottom", 80.0).toFloat(),
                         marginLeft = pageObj.optDouble("marginLeft", 60.0).toFloat(),
                         marginRight = pageObj.optDouble("marginRight", 60.0).toFloat(),
-                        symbols = symbolList
-                    )
+                        symbols = symbolList,
+                        staffMeters = meters
+                    ).withRhythmPositions()
                 )
             }
 

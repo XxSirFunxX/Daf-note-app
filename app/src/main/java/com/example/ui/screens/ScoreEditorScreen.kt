@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,6 +18,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,6 +40,8 @@ import com.example.ui.components.ScoreCanvasView
 import com.example.ui.components.SymbolLibrarySheet
 import com.example.model.ScoreSymbol
 import com.example.model.SymbolType
+import com.example.model.SymbolCategory
+import com.example.model.staffRhythm
 import com.example.ui.dialogs.CategoryManagerDialog
 import com.example.ui.dialogs.CustomSymbolsManagerDialog
 import com.example.ui.dialogs.ExportDialog
@@ -47,6 +51,7 @@ import com.example.ui.dialogs.NoteDefinitionsManagerDialog
 import com.example.ui.dialogs.PageManagerDialog
 import com.example.ui.dialogs.PageSettingsDialog
 import com.example.ui.dialogs.StaffGuideSettingsDialog
+import com.example.ui.dialogs.StaffMeterDialog
 import com.example.ui.dialogs.TextAnnotationDialog
 import com.example.viewmodel.EditorUiState
 import com.example.viewmodel.ScoreViewModel
@@ -75,6 +80,7 @@ fun ScoreEditorScreen(
 
     var showPageManager by remember { mutableStateOf(false) }
     var showPageSettings by remember { mutableStateOf(false) }
+    var showMeterSettings by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
     var showCustomSymbolsDialog by remember { mutableStateOf(false) }
@@ -89,6 +95,11 @@ fun ScoreEditorScreen(
         state.selectedSymbolIds.contains(it.id) && it.type == SymbolType.TEXT_ANNOTATION
     }
     val isTextSelected = selectedTextSymbol != null
+    val page = project.activePage
+    val entryRhythm = remember(page, state.rhythmStaffIndex) { page.staffRhythm(state.rhythmStaffIndex) }
+    val canAddSimultaneous = state.selectedSymbolIds.size == 1 && page.symbols.any {
+        it.id in state.selectedSymbolIds && it.rhythmGroup != null && it.category != SymbolCategory.RESTS
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -123,6 +134,7 @@ fun ScoreEditorScreen(
                 onOpenImport = { showImportDialog = true },
                 onOpenCustomSymbols = { showCustomSymbolsDialog = true },
                 onOpenStaffGuideSettings = { showStaffGuideDialog = true },
+                onOpenMeterSettings = { showMeterSettings = true },
                 onOpenHelp = { showHelpDialog = true }
             )
         },
@@ -171,7 +183,8 @@ fun ScoreEditorScreen(
                 onSelectSymbolForDrag = { id -> viewModel.selectSymbolForDrag(id) },
                 onSymbolDragStarted = { targetId -> viewModel.onSymbolDragStarted(targetId) },
                 onSymbolDrag = { dx, dy -> viewModel.onSymbolDrag(dx, dy) },
-                onSymbolDragFinished = { viewModel.onSymbolDragFinished() }
+                onSymbolDragFinished = { viewModel.onSymbolDragFinished() },
+                entryStaffIndex = state.rhythmStaffIndex.takeIf { state.simultaneousAnchorId == null }
             )
 
             // Floating Quick Action Toolbar (At top of canvas)
@@ -205,6 +218,28 @@ fun ScoreEditorScreen(
                 modifier = Modifier.align(Alignment.TopCenter)
             )
 
+            if (entryRhythm != null || state.simultaneousAnchorId != null) {
+                Surface(
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    tonalElevation = 3.dp
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val status = if (state.simultaneousAnchorId != null) "جای ضربهٔ دوم را لمس کنید"
+                        else "ردیف ${state.rhythmStaffIndex + 1} · ${entryRhythm?.meter} · مانده ${entryRhythm?.remaining}"
+                        Text(status, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelMedium)
+                        if (state.simultaneousAnchorId != null) {
+                            TextButton(onClick = viewModel::cancelSimultaneousStroke) { Text("انصراف") }
+                        } else {
+                            TextButton(onClick = viewModel::insertAtRhythmCursor) { Text("درج") }
+                            if (canAddSimultaneous) {
+                                TextButton(onClick = viewModel::beginSimultaneousStroke) { Text("ضربهٔ هم‌زمان") }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -227,6 +262,18 @@ fun ScoreEditorScreen(
             onSaveSettings = { paper, staves, spacing, l4ratio, title, sub, lesson ->
                 viewModel.updatePageSettings(paper, staves, spacing, l4ratio, title, sub, lesson)
             }
+        )
+    }
+
+    if (showMeterSettings || state.pendingMeterStaff != null) {
+        StaffMeterDialog(
+            page = page,
+            initialStaff = state.pendingMeterStaff ?: state.rhythmStaffIndex,
+            onDismiss = {
+                showMeterSettings = false
+                viewModel.clearPendingMeterStaff()
+            },
+            onSave = viewModel::setStaffMeter
         )
     }
 

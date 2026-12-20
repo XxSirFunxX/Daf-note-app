@@ -100,6 +100,7 @@ fun EditorTopBar(
     onOpenCustomSymbols: () -> Unit,
     onOpenHelp: () -> Unit = {},
     onOpenStaffGuideSettings: () -> Unit = {},
+    onOpenMeterSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -192,6 +193,11 @@ fun EditorTopBar(
                         leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         onClick = { menuExpanded = false; onOpenPageSettings() },
                         modifier = Modifier.testTag("menu_page_settings")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("میزان‌نمای ردیف‌ها") },
+                        onClick = { menuExpanded = false; onOpenMeterSettings() },
+                        modifier = Modifier.testTag("menu_staff_meter")
                     )
                     DropdownMenuItem(
                         text = { Text("خروجی (PDF، تصویر، پروژه)") },

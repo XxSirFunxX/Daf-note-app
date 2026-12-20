@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import com.example.model.PaperSize
 import com.example.model.ScorePage
 import com.example.model.ScoreSymbol
+import com.example.model.staffRhythm
 import com.example.model.StaffSystem
 import com.example.model.SymbolCategory
 import com.example.model.SymbolType
@@ -97,6 +98,10 @@ object ScoreRenderer {
     }
 
     private val barSinglePaint = Paint(inkStrokePaint).apply { strokeWidth = 2f }
+    private val rhythmCursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#2868A4")
+        strokeWidth = 2f
+    }
     private val barDoublePaint = Paint(inkStrokePaint).apply { strokeWidth = 1.8f }
     private val barFinalThinPaint = Paint(inkStrokePaint).apply { strokeWidth = 1.8f }
     private val barFinalThickPaint = Paint(inkStrokePaint).apply { strokeWidth = 4.8f }
@@ -119,7 +124,8 @@ object ScoreRenderer {
         line4GuideText: String = "۴ (حلقه‌ها)",
         line3GuideText: String = "۳ (بَک)",
         line2GuideText: String = "۲ (میانه)",
-        line1GuideText: String = "۱ (تُم)"
+        line1GuideText: String = "۱ (تُم)",
+        entryStaffIndex: Int? = null
     ) {
         val width = page.paperSize.widthPt
         val height = page.paperSize.heightPt
@@ -147,6 +153,25 @@ object ScoreRenderer {
         val staves = page.generateStaves()
         for (staff in staves) {
             drawStaffSystem(canvas, staff, highlightLine4, showGuides, line4GuideText, line3GuideText, line2GuideText, line1GuideText)
+            val rhythm = page.staffRhythm(staff.index) ?: continue
+            drawSymbol(
+                canvas,
+                ScoreSymbol(
+                    id = "meter-${staff.index}",
+                    type = SymbolType.TIME_CUSTOM,
+                    x = staff.left + 29f,
+                    y = (staff.line1Y + staff.line4Y) / 2f,
+                    textValue = rhythm.meter.toString()
+                ),
+                page.lineSpacing
+            )
+            val layout = rhythm.layout(staff)
+            for (x in layout.barPositions) {
+                canvas.drawLine(x, staff.line4Y, x, staff.line1Y, barSinglePaint)
+            }
+            if (entryStaffIndex == staff.index) {
+                canvas.drawLine(layout.cursorX, staff.line4Y - 5f, layout.cursorX, staff.line1Y + 5f, rhythmCursorPaint)
+            }
         }
 
         // 4. Symbols

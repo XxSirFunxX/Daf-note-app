@@ -16,7 +16,8 @@ data class ScorePage(
     val marginBottom: Float = 80f,
     val marginLeft: Float = 60f,
     val marginRight: Float = 60f,
-    val symbols: List<ScoreSymbol> = emptyList()
+    val symbols: List<ScoreSymbol> = emptyList(),
+    val staffMeters: List<String?> = emptyList()
 ) {
     /**
      * Dynamically generates the 4-line staff systems for this page layout.

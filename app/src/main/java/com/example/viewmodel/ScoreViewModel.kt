@@ -20,9 +20,16 @@ import com.example.model.PaperSize
 import com.example.model.ScorePage
 import com.example.model.ScoreProject
 import com.example.model.ScoreSymbol
+import com.example.model.StaffMeter
 import com.example.model.StaffSnapper
+import com.example.model.StaffSystem
 import com.example.model.SymbolCategory
 import com.example.model.SymbolType
+import com.example.model.nearestStaff
+import com.example.model.noteLength
+import com.example.model.staffRhythm
+import com.example.model.withRhythmPositions
+import com.example.model.withStaffMeter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,7 +83,10 @@ data class EditorUiState(
     val line3GuideText: String = "۳ (بَک)",
     val line2GuideText: String = "۲ (میانه)",
     val line1GuideText: String = "۱ (تُم)",
-    val helpTopicsList: List<HelpTopicEntity> = emptyList()
+    val helpTopicsList: List<HelpTopicEntity> = emptyList(),
+    val rhythmStaffIndex: Int = 0,
+    val simultaneousAnchorId: String? = null,
+    val pendingMeterStaff: Int? = null
 )
 
 class ScoreViewModel(application: Application) : AndroidViewModel(application) {
@@ -203,6 +213,9 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
                 currentProject = targetProject,
                 currentScreen = EditorScreen.ScoreEditor,
                 selectedSymbolIds = emptySet(),
+                rhythmStaffIndex = 0,
+                simultaneousAnchorId = null,
+                pendingMeterStaff = null,
                 canUndo = false,
                 canRedo = false,
                 zoomScale = 1.0f,
@@ -227,9 +240,10 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createNewProject(title: String = "قطعه جدید") {
+        val firstPage = ScorePage(title = title)
         val newProj = ScoreProject(
             title = title,
-            pages = listOf(ScorePage(title = title))
+            pages = listOf(firstPage.copy(staffMeters = List(firstPage.stavesCount) { StaffMeter.DEFAULT.toString() }))
         )
         viewModelScope.launch {
             repository.saveProject(newProj)
@@ -351,14 +365,30 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
     fun onCanvasTap(logicalX: Float, logicalY: Float) {
         val project = _uiState.value.currentProject ?: return
         val page = project.activePage
-        val baseSpacing = page.lineSpacing
+        val state = _uiState.value
+        val staff = page.nearestStaff(logicalY)
+        val anchor = page.symbols.find { it.id == state.simultaneousAnchorId }
+        if (anchor != null) {
+            addSimultaneousStroke(page, staff, logicalY, anchor)
+            return
+        }
+        if (staff != null) {
+            _uiState.update { it.copy(rhythmStaffIndex = staff.index) }
+        }
+        val activeType = state.activePaletteSymbol
+        if (staff != null && page.staffRhythm(staff.index) != null &&
+            activeType != null && activeType.defaultCategory == SymbolCategory.TIME_SIGNATURES
+        ) {
+            placeSymbolAt(logicalX, logicalY, activeType)
+            return
+        }
 
         // Check if user tapped an existing symbol (taking rotation and zoom into account)
         val hitSymbol = com.example.editor.ScoreTransformMath.findHitSymbol(
             logicalX = logicalX,
             logicalY = logicalY,
             symbols = page.symbols,
-            lineSpacing = baseSpacing,
+            lineSpacing = page.lineSpacing,
             zoomScale = _uiState.value.zoomScale,
             selectedSymbolIds = _uiState.value.selectedSymbolIds
         )
@@ -428,16 +458,26 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
             customData = custom.id,
             durationValue = custom.durationValue
         )
-
-        val updatedSymbols = page.symbols + newSymbol
-        updateActivePageSymbols(updatedSymbols)
-        _uiState.update { it.copy(selectedSymbolIds = setOf(newSymbol.id)) }
+        insertSymbol(page, page.nearestStaff(rawY), newSymbol)
     }
 
     fun placeSymbolAt(rawX: Float, rawY: Float, type: SymbolType) {
         val project = _uiState.value.currentProject ?: return
         val page = project.activePage
         val staves = page.generateStaves()
+        val staff = page.nearestStaff(rawY)
+        if (staff != null && type.defaultCategory == SymbolCategory.TIME_SIGNATURES &&
+            page.staffRhythm(staff.index) != null
+        ) {
+            val meter = StaffMeter.fromSymbol(type)
+            if (meter != null) {
+                if (!setStaffMeter(staff.index, meter.toString())) {
+                    showNotification("نت‌های این ردیف در میزان‌نمای انتخاب‌شده جا نمی‌شوند")
+                }
+            }
+            else _uiState.update { it.copy(pendingMeterStaff = staff.index) }
+            return
+        }
         val isRingSound = type.isRingSound || type.defaultCategory == SymbolCategory.RING_SOUNDS
 
         // Strict line 4 constraint for ring sounds!
@@ -458,9 +498,113 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
             isRingSound = isRingSound
         )
 
-        val updatedSymbols = page.symbols + newSymbol
-        updateActivePageSymbols(updatedSymbols)
-        _uiState.update { it.copy(selectedSymbolIds = setOf(newSymbol.id)) }
+        insertSymbol(page, staff, newSymbol)
+    }
+
+    private fun insertSymbol(page: ScorePage, staff: StaffSystem?, symbol: ScoreSymbol) {
+        val rhythm = staff?.let { page.staffRhythm(it.index) }
+        val duration = symbol.noteLength()
+        val placed = if (staff != null && rhythm != null && duration != null) {
+            if (duration > rhythm.remaining) {
+                showNotification("این نت یا سکوت جا نمی‌شود. کشش باقی‌مانده: ${rhythm.remaining} از نت گرد")
+                return
+            }
+            symbol.copy(
+                durationValue = duration.toString(),
+                rhythmStaff = staff.index,
+                rhythmMeasure = rhythm.entryMeasure,
+                rhythmGroup = symbol.id
+            )
+        } else {
+            symbol
+        }
+        updateActivePageSymbols(page.symbols + placed)
+        _uiState.update {
+            it.copy(selectedSymbolIds = setOf(placed.id), rhythmStaffIndex = staff?.index ?: it.rhythmStaffIndex)
+        }
+    }
+
+    fun beginSimultaneousStroke() {
+        val state = _uiState.value
+        val note = state.currentProject?.activePage?.symbols?.singleOrNull {
+            it.id in state.selectedSymbolIds && it.rhythmGroup != null && it.category != SymbolCategory.RESTS
+        } ?: return
+        if (state.selectedSymbolIds.size != 1) return
+        _uiState.update { it.copy(simultaneousAnchorId = note.id, rhythmStaffIndex = note.rhythmStaff ?: 0) }
+    }
+
+    fun insertAtRhythmCursor() {
+        val state = _uiState.value
+        val page = state.currentProject?.activePage ?: return
+        val staff = page.generateStaves().getOrNull(state.rhythmStaffIndex) ?: return
+        val rhythm = page.staffRhythm(staff.index) ?: return
+        val x = rhythm.layout(staff).cursorX
+        val y = page.symbols.lastOrNull { it.rhythmStaff == staff.index }?.y ?: staff.line1Y
+        val custom = state.activeCustomSymbol
+        val type = state.activePaletteSymbol
+        when {
+            custom?.durationValue != null -> placeCustomSymbolAt(x, y, custom)
+            type != null && (type.defaultCategory == SymbolCategory.NOTES ||
+                type.defaultCategory == SymbolCategory.RESTS) ->
+                placeSymbolAt(x, y, type)
+            else -> showNotification("ابتدا یک نت یا سکوت با کشش مشخص انتخاب کنید")
+        }
+    }
+
+    fun cancelSimultaneousStroke() {
+        _uiState.update { it.copy(simultaneousAnchorId = null) }
+    }
+
+    private fun addSimultaneousStroke(page: ScorePage, staff: StaffSystem?, y: Float, anchor: ScoreSymbol) {
+        if (staff == null || staff.index != anchor.rhythmStaff) {
+            showNotification("ضربهٔ هم‌زمان را روی همان ردیف چهارخطی بگذارید")
+            return
+        }
+        val custom = _uiState.value.activeCustomSymbol
+        val isRing = custom?.isRingSound ?: anchor.isRingSound
+        val targetY = StaffSnapper.calculatePosition(
+            anchor.x, y, isRing, _uiState.value.isSnapMode, listOf(staff)
+        ).second
+        if (page.symbols.any { it.rhythmGroup == anchor.rhythmGroup && kotlin.math.abs(it.y - targetY) < 0.1f }) {
+            showNotification("این جایگاه از قبل یک ضربهٔ هم‌زمان دارد")
+            return
+        }
+        val newId = java.util.UUID.randomUUID().toString()
+        val stroke = if (custom == null) {
+            anchor.copy(id = newId, y = targetY)
+        } else {
+            anchor.copy(
+                id = newId,
+                type = SymbolType.CUSTOM_SYMBOL,
+                category = SymbolCategory.CUSTOM,
+                name = custom.name,
+                y = targetY,
+                isRingSound = isRing,
+                imagePath = custom.imagePath,
+                customData = custom.id
+            )
+        }
+        updateActivePageSymbols(page.symbols + stroke)
+        _uiState.update { it.copy(selectedSymbolIds = setOf(stroke.id), simultaneousAnchorId = null) }
+    }
+
+    fun setStaffMeter(index: Int, value: String): Boolean {
+        val meter = StaffMeter.parse(value) ?: return false
+        val project = _uiState.value.currentProject ?: return false
+        val page = project.activePage.withStaffMeter(index, meter) ?: return false
+        if (page != project.activePage) {
+            undoManager.clear()
+            updateProject(project.updateActivePage { page })
+            _uiState.update {
+                it.copy(canUndo = false, canRedo = false, selectedSymbolIds = emptySet(), simultaneousAnchorId = null)
+            }
+        }
+        _uiState.update { it.copy(rhythmStaffIndex = index, pendingMeterStaff = null) }
+        return true
+    }
+
+    fun clearPendingMeterStaff() {
+        _uiState.update { it.copy(pendingMeterStaff = null) }
     }
 
     // --- SYMBOL MANIPULATION (DRAG, RESIZE, FLIP STEM, DELETE, DUPLICATE) ---
@@ -521,7 +665,15 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
                 val candidateX = initPos.first + accumulatedDragDeltaX
                 val candidateY = initPos.second + accumulatedDragDeltaY
 
-                if (sym.type == SymbolType.TEXT_ANNOTATION) {
+                val rhythmStaff = sym.rhythmStaff?.let { staves.getOrNull(it) }
+                if (rhythmStaff != null) {
+                    val (_, y) = StaffSnapper.calculatePosition(
+                        sym.x,
+                        candidateY.coerceIn(rhythmStaff.topY, rhythmStaff.bottomY),
+                        sym.isRingSound, _uiState.value.isSnapMode, listOf(rhythmStaff)
+                    )
+                    sym.copy(y = y)
+                } else if (sym.type == SymbolType.TEXT_ANNOTATION) {
                     sym.copy(x = candidateX, y = candidateY)
                 } else {
                     val (fx, fy) = StaffSnapper.calculatePosition(
@@ -600,7 +752,12 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
 
         val updatedSymbols = page.symbols.map { sym ->
             if (selectedIds.contains(sym.id)) {
-                if (sym.isRingSound) {
+                val rhythmStaff = sym.rhythmStaff?.let { staves.getOrNull(it) }
+                if (rhythmStaff != null) {
+                    val y = if (sym.isRingSound) rhythmStaff.line4Y
+                    else (sym.y + deltaY).coerceIn(rhythmStaff.topY, rhythmStaff.bottomY)
+                    sym.copy(y = y)
+                } else if (sym.isRingSound) {
                     val (fx, fy) = StaffSnapper.calculatePosition(
                         candidateX = sym.x,
                         candidateY = sym.y + deltaY,
@@ -664,24 +821,30 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
 
         val page = project.activePage
 
+        val source = page.symbols.filter { it.id in selectedIds }
         val newClones = mutableListOf<ScoreSymbol>()
-        val newSelectedIds = mutableSetOf<String>()
-
-        for (sym in page.symbols) {
-            if (selectedIds.contains(sym.id)) {
-                val clone = sym.copy(
+        for (group in source.groupBy { it.rhythmGroup ?: it.id }.values) {
+            val first = group.first()
+            val duration = first.noteLength()
+            val rhythm = first.rhythmStaff?.let { page.copy(symbols = page.symbols + newClones).staffRhythm(it) }
+            if (rhythm != null && duration != null && duration > rhythm.remaining) {
+                showNotification("نمادهای انتخاب‌شده در میزان جا نمی‌شوند. کشش باقی‌مانده: ${rhythm.remaining} از نت گرد")
+                return
+            }
+            val groupId = if (rhythm != null) java.util.UUID.randomUUID().toString() else null
+            for (sym in group) {
+                newClones.add(sym.copy(
                     id = java.util.UUID.randomUUID().toString(),
-                    x = sym.x + 25f,
-                    // Ring sound Y stays strictly clamped to line 4!
-                    y = if (sym.isRingSound) sym.y else sym.y + 10f
-                )
-                newClones.add(clone)
-                newSelectedIds.add(clone.id)
+                    x = if (rhythm == null) sym.x + 25f else sym.x,
+                    y = if (sym.isRingSound || rhythm != null) sym.y else sym.y + 10f,
+                    rhythmMeasure = rhythm?.entryMeasure,
+                    rhythmGroup = groupId
+                ))
             }
         }
 
         updateActivePageSymbols(page.symbols + newClones)
-        _uiState.update { it.copy(selectedSymbolIds = newSelectedIds) }
+        _uiState.update { it.copy(selectedSymbolIds = newClones.map { clone -> clone.id }.toSet()) }
         showNotification("نمادها تکثیر شدند")
     }
 
@@ -694,7 +857,7 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
 
         val remaining = page.symbols.filterNot { selectedIds.contains(it.id) }
         updateActivePageSymbols(remaining)
-        _uiState.update { it.copy(selectedSymbolIds = emptySet()) }
+        _uiState.update { it.copy(selectedSymbolIds = emptySet(), simultaneousAnchorId = null) }
         showNotification("نمادهای انتخاب‌شده حذف شدند")
     }
 
@@ -713,7 +876,8 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 canUndo = undoManager.canUndo,
                 canRedo = undoManager.canRedo,
-                selectedSymbolIds = emptySet()
+                selectedSymbolIds = emptySet(),
+                simultaneousAnchorId = null
             )
         }
         showNotification("عملیات لغو شد")
@@ -727,7 +891,8 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 canUndo = undoManager.canUndo,
                 canRedo = undoManager.canRedo,
-                selectedSymbolIds = emptySet()
+                selectedSymbolIds = emptySet(),
+                simultaneousAnchorId = null
             )
         }
         showNotification("عملیات مجدداً انجام شد")
@@ -738,10 +903,12 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
     fun addNewPage() {
         val project = _uiState.value.currentProject ?: return
         val templatePage = project.activePage
+        val lastMeter = templatePage.staffMeters.lastOrNull { it != null } ?: StaffMeter.DEFAULT.toString()
         val newPage = templatePage.copy(
             id = java.util.UUID.randomUUID().toString(),
             pageNumber = project.pages.size + 1,
-            symbols = emptyList()
+            symbols = emptyList(),
+            staffMeters = List(templatePage.stavesCount) { lastMeter }
         )
         val updatedProject = project.copy(
             pages = project.pages + newPage,
@@ -749,7 +916,8 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
         )
         updateProject(updatedProject)
         undoManager.clear()
-        _uiState.update { it.copy(canUndo = false, canRedo = false, selectedSymbolIds = emptySet()) }
+        _uiState.update { it.copy(canUndo = false, canRedo = false, selectedSymbolIds = emptySet(),
+            rhythmStaffIndex = 0, simultaneousAnchorId = null, pendingMeterStaff = null) }
         showNotification("صفحه جدید افزوده شد")
     }
 
@@ -761,6 +929,9 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     currentProject = project.copy(activePageIndex = index),
                     selectedSymbolIds = emptySet(),
+                    rhythmStaffIndex = 0,
+                    simultaneousAnchorId = null,
+                    pendingMeterStaff = null,
                     canUndo = false,
                     canRedo = false
                 )
@@ -786,7 +957,8 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
         val updated = project.copy(pages = renumbered, activePageIndex = newIndex)
         updateProject(updated)
         undoManager.clear()
-        _uiState.update { it.copy(canUndo = false, canRedo = false, selectedSymbolIds = emptySet()) }
+        _uiState.update { it.copy(canUndo = false, canRedo = false, selectedSymbolIds = emptySet(),
+            rhythmStaffIndex = 0, simultaneousAnchorId = null, pendingMeterStaff = null) }
         showNotification("صفحه حذف شد")
     }
 
@@ -812,18 +984,48 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
         lessonNumber: String
     ) {
         val project = _uiState.value.currentProject ?: return
+        val staffCount = stavesCount.coerceIn(1, 16)
+        if (project.activePage.symbols.any { (it.rhythmStaff ?: -1) >= staffCount }) {
+            showNotification("ابتدا نت‌های ردیف‌هایی را که می‌خواهید حذف کنید بردارید")
+            return
+        }
         val updatedProject = project.updateActivePage { current ->
-            current.copy(
+            val updated = current.copy(
                 paperSize = paperSize,
-                stavesCount = stavesCount.coerceIn(1, 16),
+                stavesCount = staffCount,
                 lineSpacing = lineSpacing.coerceIn(10f, 26f),
                 line4SpacingRatio = line4SpacingRatio.coerceIn(0.8f, 2.0f),
                 title = title,
                 subtitle = subtitle,
-                lessonNumber = lessonNumber
+                lessonNumber = lessonNumber,
+                staffMeters = if (current.staffMeters.isEmpty()) emptyList() else List(staffCount) { index ->
+                    if (index < current.staffMeters.size) current.staffMeters[index]
+                    else current.staffMeters.lastOrNull { it != null }
+                }
             )
+            val previousStaves = current.generateStaves()
+            val newStaves = updated.generateStaves()
+            updated.copy(symbols = current.symbols.map { symbol ->
+                val index = symbol.rhythmStaff ?: return@map symbol
+                val before = previousStaves.getOrNull(index) ?: return@map symbol
+                val after = newStaves.getOrNull(index) ?: return@map symbol
+                val y = when {
+                    symbol.isRingSound -> after.line4Y
+                    symbol.y < before.line3Y -> {
+                        val upperIntervalRatio = (after.line3Y - after.line4Y) / (before.line3Y - before.line4Y)
+                        after.line3Y + (symbol.y - before.line3Y) * upperIntervalRatio
+                    }
+                    else -> after.line1Y + (symbol.y - before.line1Y) * (after.lineSpacing / before.lineSpacing)
+                }.coerceIn(after.topY, after.bottomY)
+                symbol.copy(y = y)
+            }).withRhythmPositions()
         }
         updateProject(updatedProject)
+        if (project.activePage.staffMeters.isNotEmpty()) {
+            undoManager.clear()
+            _uiState.update { it.copy(canUndo = false, canRedo = false,
+                rhythmStaffIndex = it.rhythmStaffIndex.coerceAtMost(staffCount - 1), simultaneousAnchorId = null) }
+        }
         showNotification("تنظیمات صفحه اعمال شد")
     }
 
@@ -834,7 +1036,7 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
         if (recordHistory) {
             recordUndo(project.activePage.symbols)
         }
-        val updatedProject = project.updateActivePage { it.copy(symbols = symbols) }
+        val updatedProject = project.updateActivePage { it.copy(symbols = symbols).withRhythmPositions() }
         _uiState.update { it.copy(currentProject = updatedProject) }
         triggerAutoSave()
     }

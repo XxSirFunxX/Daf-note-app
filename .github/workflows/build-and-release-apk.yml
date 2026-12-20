@@ -155,7 +155,8 @@ jobs:
             echo "Extracted Certificate SHA-256: $EXTRACTED_SHA256"
             echo "cert_sha256=$EXTRACTED_SHA256" >> $GITHUB_OUTPUT
           else
-            echo "::warning::apksigner not found; unable to verify signature output."
+            echo "::error::apksigner not found; cannot verify the APK signature."
+            exit 1
           fi
 
       - name: Upload Debug APK (Actions Artifact)
@@ -172,6 +173,8 @@ jobs:
       - name: Prepare Release Assets
         id: prepare_release
         if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || (github.event_name == 'workflow_dispatch' && (inputs.publish_release == true || github.event.inputs.publish_release == 'true')) }}
+        env:
+          CERT_SHA256: ${{ steps.verify_apk.outputs.cert_sha256 }}
         run: |
           set -e
           ARTIFACT_DIR="release-artifacts"
@@ -182,25 +185,26 @@ jobs:
           sha256sum app-debug.apk > app-debug.apk.sha256
           cd - > /dev/null
 
-          if [ -n "${{ steps.verify_apk.outputs.cert_sha256 }}" ]; then
-            echo "${{ steps.verify_apk.outputs.cert_sha256 }}" > "$ARTIFACT_DIR/certificate-sha256.txt"
-          fi
+          printf '%s\n' "$CERT_SHA256" > "$ARTIFACT_DIR/certificate-sha256.txt"
+          read -r APK_SHA256 _ < "$ARTIFACT_DIR/app-debug.apk.sha256"
+          echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
 
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            TAG="${{ github.ref_name }}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="$GITHUB_REF_NAME"
             TITLE="Release $TAG"
           else
-            TAG="v1.1-b${{ github.run_number }}"
-            TITLE="Release v1.1 (Build #${{ github.run_number }})"
+            TAG="v1.1-b$GITHUB_RUN_NUMBER"
+            TITLE="Release v1.1 (Build #$GITHUB_RUN_NUMBER)"
           fi
           echo "tag_name=$TAG" >> $GITHUB_OUTPUT
           echo "release_title=$TITLE" >> $GITHUB_OUTPUT
 
       - name: Publish GitHub Release
-        if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || (github.event_name == 'workflow_dispatch' && (inputs.publish_release == true || github.event.inputs.publish_release == 'true')) }}
-        uses: softprops/action-gh-release@v2
+        if: ${{ steps.prepare_release.outcome == 'success' }}
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.prepare_release.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
           name: ${{ steps.prepare_release.outputs.release_title }}
           body: |
             ### Daf Note App — Debug Build
@@ -215,12 +219,13 @@ jobs:
 
             #### APK SHA-256 Checksum
             ```
-            ${{ hashFiles('release-artifacts/app-debug.apk') }}  app-debug.apk
+            ${{ steps.prepare_release.outputs.apk_sha256 }}  app-debug.apk
             ```
           files: |
             release-artifacts/app-debug.apk
             release-artifacts/app-debug.apk.sha256
             release-artifacts/certificate-sha256.txt
+          fail_on_unmatched_files: true
           make_latest: true
           generate_release_notes: true
         env:

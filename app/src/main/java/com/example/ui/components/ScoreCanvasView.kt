@@ -58,7 +58,8 @@ fun ScoreCanvasView(
     onSymbolDragStarted: (String?) -> Unit = {},
     onSymbolDrag: (Float, Float) -> Unit,
     onSymbolDragFinished: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    entryStaffIndex: Int? = null
 ) {
     val density = LocalDensity.current
 
@@ -343,7 +344,8 @@ fun ScoreCanvasView(
                             line4GuideText = line4GuideText,
                             line3GuideText = line3GuideText,
                             line2GuideText = line2GuideText,
-                            line1GuideText = line1GuideText
+                            line1GuideText = line1GuideText,
+                            entryStaffIndex = entryStaffIndex
                         )
 
                         canvas.restore()

@@ -55,6 +55,9 @@ object ScoreExporter {
             pageObj.put("marginBottom", page.marginBottom.toDouble())
             pageObj.put("marginLeft", page.marginLeft.toDouble())
             pageObj.put("marginRight", page.marginRight.toDouble())
+            if (page.staffMeters.isNotEmpty()) {
+                pageObj.put("staffMeters", JSONArray(page.staffMeters))
+            }
 
             val symbolsArray = JSONArray()
             for (sym in page.symbols) {
@@ -87,6 +90,11 @@ object ScoreExporter {
                     }
                 }
                 symObj.put("durationValue", sym.durationValue ?: "")
+                if (sym.rhythmStaff != null && sym.rhythmMeasure != null && sym.rhythmGroup != null) {
+                    symObj.put("rhythmStaff", sym.rhythmStaff)
+                    symObj.put("rhythmMeasure", sym.rhythmMeasure)
+                    symObj.put("rhythmGroup", sym.rhythmGroup)
+                }
                 symbolsArray.put(symObj)
             }
             pageObj.put("symbols", symbolsArray)
